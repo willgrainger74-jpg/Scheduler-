@@ -394,7 +394,7 @@ const SALES_FIREBASE = {                 // the sales tracker database — this 
   appId: "1:156300739332:web:cc92a074e3eeb504cb4651"
 };
 const IMPORT_DAYS = 30;                  // how far back to look
-const ONLY_SENT = true;                  // true = only calls with "Sent to Install Team" checked on the sales tracker; false = every sold job
+const DEFAULT_PULL = 'sent';             // 'sent' = only calls with "Sent to Install Team" checked on the sales tracker; 'sold' = every sold job. The switch on the Jobs to Book page overrides this per device.
 const DATA_ROOT = 'installSchedule';     // everything this page saves lives under here
 const DEFAULT_PASSWORD = '1234';         // change it in Firebase at installSchedule/pin
 // each state: where its schedule is kept, and where the tracker keeps that state's roster
@@ -417,6 +417,7 @@ const fdb = firebase.database();
 const sdb = firebase.initializeApp(SALES_FIREBASE, 'sales').database();
 let loc = null;   // set when a state is picked; kept only until the tab/app is closed
 let reps = {}, repCalls = {}, repRefs = [], dismissed = {}, showHidden = false, armedClear = false;
+let pull = localStorage.getItem('aisPull') === 'sold' ? 'sold' : localStorage.getItem('aisPull') === 'sent' ? 'sent' : DEFAULT_PULL;
 let minAmt = parseInt(localStorage.getItem('aisMinAmt'), 10) || 0;
 const money = n => '$' + Math.round(Number(n) || 0).toLocaleString('en-US');
 let view = 'schedule';
@@ -550,7 +551,7 @@ function leads(){
       const date = dayKey.slice(pid.length + 1), calls = days[dayKey];
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !calls || typeof calls !== 'object') return;
       Object.keys(calls).forEach(cid => {
-        const c = calls[cid]; if (!c || typeof c !== 'object' || c.jobCancelled || !(ONLY_SENT ? c.sentToInstall : c.jobSold)) return;
+        const c = calls[cid]; if (!c || typeof c !== 'object' || c.jobCancelled || !(c.sentToInstall || (pull === 'sold' && c.jobSold))) return;
         const key = dayKey + '__' + cid; if (booked[key]) return;
         out.push({ key, pid, date, cid, rep:(reps[pid] && reps[pid].name) || '', customer:c.customerName || '', phone:c.customerPhone || '', jobNumber:c.jobNumber || '', amount:Number(c.amountSold) || 0, company:c.company === 'allpro' ? 'allpro' : 'action',
           division:c.tradeHVAC ? 'hvac' : c.tradeElectrical ? 'electrical' : c.tradePlumbing ? 'plumbing' : '', hidden:!!dismissed[key] });
@@ -577,6 +578,7 @@ function clearLeads(){
   fdb.ref(DATA_ROOT + '/' + loc + '/dismissed').update(up).catch(() => toast('Could not save')); toast('List cleared');
 }
 function bookLead(key){ const l = leads().find(x => x.key === key); if (l) openForm(null, '', l); }
+function setPull(v){ pull = v === 'sold' ? 'sold' : 'sent'; localStorage.setItem('aisPull', pull); armedClear = false; render(); }
 function setMin(v){ minAmt = parseInt(v, 10) || 0; localStorage.setItem('aisMinAmt', minAmt); render(); }
 
 const jref = id => fdb.ref(DATA_ROOT + '/' + loc + '/jobs/' + id);
@@ -648,7 +650,7 @@ function render(){
     h += '<div class="stat-strip">' +
       stat('Today', cnt(t), 'installs', "jump('cardToday')") + stat('Tomorrow', cnt(tm), 'installs', "jump('cardTomorrow')") +
       stat('Jobs to book', ld.length + waiting.length, ld.length + ' new from sales', "setView('waiting')") + stat('Needs attention', attn, 'crew, materials or permit', "setView('calendar')", attn ? ' warn' : '') + '</div>';
-    if (ld.length) h += '<button class="book-banner" onclick="setView(\'waiting\')"><div><b>' + ld.length + ' job' + (ld.length === 1 ? '' : 's') + ' sent for install — waiting to be booked</b><span>Pulled from the ' + LOCS[loc].name + ' sales tracker — newest: ' + esc(ld[0].customer || 'no name') + ', ' + money(ld[0].amount) + '</span></div><i>BOOK THEM →</i></button>';
+    if (ld.length) h += '<button class="book-banner" onclick="setView(\'waiting\')"><div><b>' + ld.length + ' job' + (ld.length === 1 ? '' : 's') + (pull === 'sold' ? ' sold' : ' sent for install') + ' — waiting to be booked</b><span>Pulled from the ' + LOCS[loc].name + ' sales tracker — newest: ' + esc(ld[0].customer || 'no name') + ', ' + money(ld[0].amount) + '</span></div><i>BOOK THEM →</i></button>';
     const late = all.filter(j => j.date && lastDay(j) < t && isOpen(j) && matches(j)).sort((a, b) => a.date.localeCompare(b.date));
     if (late.length) h += '<div class="card alert"><div class="card-header"><div><div class="card-title"><em>STILL OPEN</em> FROM EARLIER<span class="count-pill">' + late.length + '</span></div><div class="card-date">Never marked complete — finish them or move them</div></div></div>' + late.map(j => jobCard(j)).join('') + '</div>';
     h += '<div id="cardToday">' + dayCard("<em>TODAY'S</em> INSTALLS", t, { empty:'No installs booked for today.' }) + '</div>';
@@ -659,10 +661,10 @@ function render(){
     const allL = leads(), q = $('q').value.trim().toLowerCase();
     const hit = l => !q || [l.customer, l.rep, l.jobNumber, l.phone].join(' ').toLowerCase().includes(q);
     const shown = allL.filter(l => !l.hidden && l.amount >= minAmt && hit(l)), hid = allL.filter(l => l.hidden && hit(l));
-    h += '<div class="card"><div class="card-header"><div><div class="card-title"><em>SENT</em> FOR INSTALL — READY TO BOOK<span class="count-pill">' + shown.length + '</span></div><div class="card-date">Straight from the ' + LOCS[loc].name + ' sales tracker · last ' + IMPORT_DAYS + ' days · ' + Object.keys(reps).length + ' reps</div></div>';
-    h += '<div class="card-actions"><select class="mini" onchange="setMin(this.value)" aria-label="Smallest sale to show">' + [[0,'All jobs'],[1000,'$1,000 and up'],[2500,'$2,500 and up'],[5000,'$5,000 and up']].map(o => '<option value="' + o[0] + '"' + (minAmt === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select>';
+    h += '<div class="card"><div class="card-header"><div><div class="card-title">' + (pull === 'sold' ? '<em>SOLD</em> — READY TO BOOK' : '<em>SENT</em> FOR INSTALL — READY TO BOOK') + '<span class="count-pill">' + shown.length + '</span></div><div class="card-date">Straight from the ' + LOCS[loc].name + ' sales tracker · last ' + IMPORT_DAYS + ' days · ' + Object.keys(reps).length + ' reps</div></div>';
+    h += '<div class="card-actions"><select class="mini" onchange="setPull(this.value)" aria-label="Which jobs to pull"><option value="sent"' + (pull === 'sent' ? ' selected' : '') + '>Sent to install only</option><option value="sold"' + (pull === 'sold' ? ' selected' : '') + '>Every sold job</option></select><select class="mini" onchange="setMin(this.value)" aria-label="Smallest sale to show">' + [[0,'All jobs'],[1000,'$1,000 and up'],[2500,'$2,500 and up'],[5000,'$5,000 and up']].map(o => '<option value="' + o[0] + '"' + (minAmt === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select>';
     if (shown.length) h += '<button class="btn btn-out btn-sm" onclick="clearLeads()">' + (armedClear ? 'Tap again — hide all ' + shown.length : 'Clear list') + '</button>';
-    h += '</div></div>' + (shown.length ? shown.map(leadRow).join('') : '<div class="empty-note">' + (Object.keys(reps).length ? 'Nothing new to book. Jobs show up here on their own when a ' + LOCS[loc].name + ' tech checks "Sent to Install Team" on the call.' : 'Connecting to the sales tracker…') + '</div>');
+    h += '</div></div>' + (shown.length ? shown.map(leadRow).join('') : '<div class="empty-note">' + (Object.keys(reps).length ? (pull === 'sold' ? 'No sold jobs from the ' + LOCS[loc].name + ' reps in the last ' + IMPORT_DAYS + ' days.' : 'No ' + LOCS[loc].name + ' call has "Sent to Install Team" checked yet. Check that box on a call in the sales tracker and it shows up here on its own.<br><br><button class="btn btn-out btn-sm" onclick="setPull(\'sold\')">Show every sold job instead</button>') : 'Connecting to the sales tracker…') + '</div>');
     if (hid.length) h += '<div class="j-row" style="margin-top:12px"><button class="st-btn" onclick="showHidden=!showHidden;render()">' + (showHidden ? 'Hide' : 'Show') + ' hidden (' + hid.length + ')</button></div>' + (showHidden ? '<div style="margin-top:10px">' + hid.map(leadRow).join('') + '</div>' : '');
     h += '</div>';
     const w = waiting.filter(matches).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
